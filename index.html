@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MEMORY ENGINE</title>
+<style>
+:root{--bg:#eef1f5;--card:#fff;--ink:#172033;--sub:#5d687c;--line:#d5dbe5;--blue:#2457d6;--ok:#17804a;--warn:#b86200;--bad:#c4352c;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#131a26;--card:#1c2536;--ink:#e7ecf5;--sub:#9ba7bc;--line:#313d54;--blue:#6e98ff;--ok:#4cc286;--warn:#eca24a;--bad:#f2766d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+nav{position:fixed;left:0;top:0;bottom:0;width:200px;padding:24px 12px;background:var(--card);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:4px;z-index:2}
+nav b{padding:0 12px 18px}nav button{border:0;background:none;text-align:left}nav button.on{color:var(--blue);background:var(--bg);font-weight:700}
+main{margin-left:200px;padding:28px;max-width:1000px}h1{font-size:24px;margin:0 0 16px}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 13px}
+button{cursor:pointer;min-height:44px}.p{background:var(--blue);border-color:var(--blue);color:var(--card);font-weight:700}
+input,textarea,select{width:100%;margin:4px 0}input[type=checkbox]{width:auto}:focus-visible{outline:3px solid var(--blue)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.grid .card{margin:0}.n{font-size:28px;font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}small{color:var(--sub)}.q{font-size:22px;white-space:pre-wrap;margin:16px 0}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+#toast{position:fixed;right:16px;top:16px;z-index:5}#toast:not(:empty){background:var(--card);border:1px solid var(--line);padding:8px 14px;border-radius:8px}
+@media(max-width:700px){nav{top:auto;width:100%;flex-direction:row;padding:4px 4px calc(4px + env(safe-area-inset-bottom));border:0;border-top:1px solid var(--line)}nav b{display:none}nav button{flex:1;text-align:center;padding:6px 0;font-size:13px}main{margin:0;padding:16px 14px 90px}}
+</style></head><body><nav id="nav"></nav><main id="m">불러오는 중</main><div id="toast" role="status"></div>
+<script>
+const DAY=864e5,IV=[6e5,DAY,3*DAY,7*DAY,14*DAY,30*DAY],STATES=['미학습','초기 학습','불안정','안정','장기 숙련'];
+const TYPES=['용어','정의','순서','원인·결과','비교','목록','공식','문장'];
+const $=s=>document.querySelector(s),uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const toast=t=>{$('#toast').textContent=t;clearTimeout(toast.t);toast.t=setTimeout(()=>$('#toast').textContent='',3000)};
+const split=s=>String(s).split(/[\n,;>→]/).map(x=>x.trim()).filter(Boolean);
+
+class Store{
+ static open(){return new Promise((ok,no)=>{const r=indexedDB.open('memory-engine',1);r.onupgradeneeded=()=>['items','logs','src'].forEach(n=>r.result.createObjectStore(n,{keyPath:'id'}));r.onsuccess=()=>{this.db=r.result;ok()};r.onerror=()=>no(r.error)})}
+ static all(n){return new Promise((ok,no)=>{const r=this.db.transaction(n).objectStore(n).getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+ static write(puts,dels={},clear){return new Promise((ok,no)=>{const t=this.db.transaction(['items','logs','src'],'readwrite');if(clear)['items','logs','src'].forEach(n=>t.objectStore(n).clear());
+  for(const n in puts)puts[n].forEach(v=>t.objectStore(n).put(v));for(const n in dels)dels[n].forEach(k=>t.objectStore(n).delete(k));
+  t.oncomplete=()=>{toast('저장했습니다');ok()};t.onabort=()=>{toast('저장 실패: 저장 공간과 브라우저 설정을 확인하세요');no(t.error)}})}
+}
+
+class Parser{
+ static item(q,a,type,extra={}){return{id:uid(),q,a,type,alt:[],hint:'',kw:[],ok:1,...extra}}
+ static text(t){const L=t.split(/\r?\n/).map(s=>s.trim()),out=[],fail=[];
+  for(let i=0;i<L.length;i++){const s=L[i];if(!s)continue;let m,j=i+1,list=[];
+   const re=/^(\d+[.)]|[①-⑳])\s*/.test(L[j]||'')?/^(\d+[.)]|[①-⑳])\s*/:/^[-*•]\s+/;
+   while(re.test(L[j]||''))list.push(L[j++].replace(re,''));
+   if(list.length>1){const ord=!re.source.includes('•'),h=s.replace(/[:：]$/,'');out.push(this.item(h+(ord?'의 순서를 쓰세요':'의 항목을 모두 쓰세요'),list.join(ord?' > ':', '),ord?'순서':'목록',{src:i+1}));i=j-1;continue}
+   if(m=s.match(/^(.+?)(?:\t|\s*\|\s*|\s*[:：]\s+|\s+[-–]\s+)(.+)$/))out.push(this.item(m[1],m[2],/차이|비교|vs/i.test(m[1])?'비교':/원인|결과|이유/.test(m[1])?'원인·결과':/=/.test(m[2])?'공식':'정의',{src:i+1}));
+   else if(m=s.match(/^(.+?)\s*=\s*(.+)$/))out.push(this.item(m[1]+' = ?',m[2],'공식',{src:i+1}));
+   else if(m=s.match(/^(.+?)\s*(?:→|->)\s*(.+)$/))out.push(this.item(m[1]+' → ?',m[2],'원인·결과',{src:i+1}));
+   else for(const x of s.split(/(?<=[.!?。])\s+/)){const w=(x.match(/[가-힣A-Za-z0-9]{2,}/g)||[]);
+    if(w.length<3){fail.push(`${i+1}행: ${x}`);continue}
+    let k=w.sort((a,b)=>b.length-a.length)[0];if(k.length>2)k=k.replace(/(으로|에서|에게|은|는|이|가|을|를|의|에|로|와|과)$/,'');
+    out.push(this.item(x.replace(k,'(　　)'),k,'문장',{src:i+1}))}
+  }return{out,fail}}
+ static csv(t){const R=[[]];let c='',qt=false;for(let i=0;i<t.length;i++){const h=t[i];if(qt){if(h=='"'){if(t[i+1]=='"'){c+='"';i++}else qt=false}else c+=h}else if(h=='"')qt=true;else if(h==','){R.at(-1).push(c);c=''}else if(h=='\n'){R.at(-1).push(c.replace(/\r$/,''));c='';R.push([])}else c+=h}R.at(-1).push(c);
+  const out=[],fail=[];R.forEach((r,i)=>{if(!r.join('').trim())return;if(i==0&&/^(질문|question)$/i.test(r[0].trim()))return;r[0]&&r[1]?out.push(this.item(r[0],r[1],'정의',{hint:r[2]||'',alt:(r[3]||'').split('|').filter(Boolean),src:i+1})):fail.push(`${i+1}행: ${r.join(',')}`)});return{out,fail}}
+ static async docx(buf){const v=new DataView(buf),u=new Uint8Array(buf);let e=buf.byteLength-22;while(e>=0&&v.getUint32(e,true)!=0x06054b50)e--;if(e<0)throw Error('DOCX 형식이 아닙니다');
+  let p=v.getUint32(e+16,true);for(let n=v.getUint16(e+10,true);n--;){const len=v.getUint16(p+28,true),name=new TextDecoder().decode(u.slice(p+46,p+46+len));
+   if(name=='word/document.xml'){const o=v.getUint32(p+42,true),s=o+30+v.getUint16(o+26,true)+v.getUint16(o+28,true);let d=u.slice(s,s+v.getUint32(p+20,true));
+    if(v.getUint16(p+10,true))d=await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+    const x=new DOMParser().parseFromString(new TextDecoder().decode(d),'application/xml');return[...x.getElementsByTagName('w:p')].map(q=>[...q.getElementsByTagName('w:t')].map(w=>w.textContent).join('')).join('\n')}
+   p+=46+len+v.getUint16(p+30,true)+v.getUint16(p+32,true)}throw Error('본문을 찾지 못했습니다')}
+}
+
+class Engine{
+ static norm(s,type){s=String(s).normalize('NFKC').toLowerCase().replace(/\s+/g,'');return type=='공식'?s:s.replace(/\.(?!\d)|[!?'"“”‘’()\[\]·,]/g,'')}
+ static grade(it,ans){const n=s=>this.norm(s,it.type);
+  if(it.type=='순서'||it.type=='목록'){let a=split(it.a).map(n),b=split(ans).map(n);const miss=split(it.a).filter(x=>!b.includes(n(x)));if(it.type=='목록'){a.sort();b.sort()}
+   return{r:a.join('|')==b.join('|')?1:miss.length<a.length?.5:0,miss}}
+  if([it.a,...it.alt].some(x=>n(x)==n(ans)))return{r:1,miss:[]};
+  const miss=it.kw.filter(k=>!n(ans).includes(n(k)));return{r:it.kw.length&&miss.length<it.kw.length?.5:0,miss}}
+ static state(i){if(!i.last)return 0;if(i.fail)return 2;if(i.lv>=4&&i.days>=3)return 4;return i.lv>=2?3:1}
+ static update(i,r,hint,conf,mc){const now=Date.now(),due=!i.last||now>=i.due;let lv=i.lv||0;
+  if(r<1){lv=r?Math.max(0,lv-1):0;i.fail=1;i.wrong=(i.wrong||0)+1;i.due=now+(r?DAY/2:IV[0])}
+  else{if(due){if(!hint&&conf>1){lv=Math.min(5,lv+(i.last?1:0));if(mc)lv=Math.min(lv,1);if(!mc&&new Date(now).toDateString()!=i.okDay){i.days=(i.days||0)+1;i.okDay=new Date(now).toDateString()}}i.due=now+IV[lv]*(hint?.5:conf<2?.7:1)}i.fail=0}
+  i.lv=lv;i.last=now;if(hint)i.hints=(i.hints||0)+1}
+ static weak(i){return(i.wrong||0)*2+(i.hints||0)+(i.fail?5:0)+(i.conf?3:0)}
+}
+
+class App{
+ async start(){await Store.open();[this.items,this.logs,this.src]=await Promise.all(['items','logs','src'].map(n=>Store.all(n)));navigator.storage?.persist?.();
+  document.body.onclick=e=>{const b=e.target.closest('[data-act]');if(b)Promise.resolve(this[b.dataset.act](b.dataset.id)).catch(x=>toast('오류: '+(x?.message||x)))};
+  document.body.onkeydown=e=>{if(e.target.id=='ans'&&e.key=='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();this.submit()}};this.go('home')}
+ go(v){this.view=v;$('#nav').innerHTML='<b>MEMORY ENGINE</b>'+[['home','홈'],['add','자료 등록'],['lib','내 자료'],['study','학습'],['stats','기억 분석']].map(([k,n])=>`<button data-act="go" data-id="${k}" class="${k==v?'on':''}">${n}</button>`).join('');this[v]();scrollTo(0,0)}
+ card(k,v){return`<div class="card"><small>${k}</small><div class="n">${v}</div></div>`}
+ rate(a){return a.length?Math.round(a.filter(l=>l.r==1&&!l.hint).length/a.length*100)+'%':'기록 없음'}
+ mins(a){return Math.round(a.reduce((s,l)=>s+l.ms,0)/6e4)+'분'}
+ home(){const n=Date.now(),I=this.items,L=this.logs;$('#m').innerHTML=`<h1>오늘 복습할 항목 ${I.filter(i=>i.last&&i.due<=n).length}개</h1><div class="row"><button class="p" data-act="go" data-id="study">학습 시작</button><button data-act="go" data-id="add">자료 등록</button></div><div class="grid">
+ ${this.card('전체 항목',I.length)}${this.card('새 항목',I.filter(i=>!i.last).length)}${this.card('장기 숙련',I.filter(i=>Engine.state(i)==4).length)}${this.card('취약 항목',I.filter(i=>Engine.weak(i)>=4).length)}
+ ${this.card('오늘 학습',this.mins(L.filter(l=>new Date(l.t).toDateString()==new Date().toDateString())))}${this.card('7일 회상률',this.rate(L.filter(l=>n-l.t<7*DAY)))}${this.card('7일 학습 횟수',L.filter(l=>n-l.t<7*DAY).length)}</div>
+ <p><small>최근 자료: ${this.src.slice(-3).reverse().map(s=>esc(s.name)).join(', ')||'아직 없습니다. 자료를 등록해 시작하세요.'}</small></p>`}
+ add(){$('#m').innerHTML=`<h1>자료 등록</h1><div class="card"><input id="subj" placeholder="과목"><input id="unit" placeholder="단원">
+ <input id="file" type="file" accept=".txt,.csv,.docx" aria-label="파일"><textarea id="text" rows="9" placeholder="용어: 정의&#10;힘 = 질량 × 가속도&#10;원인 → 결과&#10;&#10;세포 분열&#10;1. 전기&#10;2. 중기"></textarea>
+ <small>TXT, CSV(질문,답,힌트,허용답안), DOCX를 지원합니다. PDF와 XLSX는 지원하지 않으니 내용을 붙여 넣거나 CSV로 저장해 주세요. 직접 입력은 "질문 | 정답" 형식입니다.</small><div class="row"><button class="p" data-act="analyze">자료 분석</button></div></div><div id="prev"></div>`;
+  $('#file').onchange=async e=>{const f=e.target.files[0];if(!f)return;this.fname=f.name;this.isCsv=/\.csv$/i.test(f.name);try{const b=await f.arrayBuffer();let t;if(/\.docx$/i.test(f.name))t=await Parser.docx(b);else try{t=new TextDecoder('utf-8',{fatal:true}).decode(b)}catch{t=new TextDecoder('euc-kr').decode(b)}$('#text').value=t}catch(x){toast('파일 분석 실패: '+x.message)}};this.isCsv=false;this.fname=''}
+ analyze(){const t=$('#text').value;if(!t.trim())return toast('자료를 입력하세요');const{out,fail}=Parser[this.isCsv?'csv':'text'](t);this.draft=out;this.raw=t;
+  $('#prev').innerHTML=(fail.length?`<div class="card warn">분해하지 못한 부분 (원본은 함께 저장됩니다)<br>${fail.map(esc).join('<br>')}</div>`:'')+out.map((i,k)=>this.form(i,k)).join('')+(out.length?'<button class="p" data-act="saveDraft">선택 항목 저장</button>':'')}
+ form(i,k){return`<div class="card" id="f${k}"><label><input type="checkbox" class="on" checked> 저장 <small>${i.src?'원본 '+i.src+'행':''}</small></label><textarea class="fq" aria-label="질문">${esc(i.q)}</textarea><textarea class="fa" aria-label="정답">${esc(i.a)}</textarea>
+ <select class="ft">${TYPES.map(t=>`<option ${t==i.type?'selected':''}>${t}</option>`).join('')}</select><input class="fh" placeholder="힌트" value="${esc(i.hint)}"><input class="fl" placeholder="허용 답안 (| 로 구분)" value="${esc(i.alt.join('|'))}"><input class="fk" placeholder="핵심 키워드 (| 로 구분)" value="${esc(i.kw.join('|'))}"></div>`}
+ read(k){const f=$('#f'+k),v=c=>f.querySelector(c).value.trim(),l=c=>v(c).split('|').map(x=>x.trim()).filter(Boolean);return{q:v('.fq'),a:v('.fa'),type:v('.ft'),hint:v('.fh'),alt:l('.fl'),kw:l('.fk')}}
+ async saveDraft(){if(this.busy)return;const subj=$('#subj').value.trim()||'미분류',unit=$('#unit').value.trim()||'기본',sid=uid(),have=new Set(this.items.map(i=>i.q+'\n'+i.a));let dup=0;
+  const list=this.draft.flatMap((d,k)=>{if(!$('#f'+k+' .on').checked)return[];const x={...d,...this.read(k)};if(!x.q||!x.a)return[];if(have.has(x.q+'\n'+x.a)){dup++;return[]}have.add(x.q+'\n'+x.a);delete x.ok;return[{...x,subj,unit,sid,ver:1,hist:[],updated:Date.now()}]});
+  if(!list.length)return toast('저장할 새 항목이 없습니다');const s={id:sid,name:this.fname||subj+' '+unit,text:this.raw,t:Date.now()};this.busy=1;
+  try{await Store.write({items:list,src:[s]});this.items.push(...list);this.src.push(s);this.go('lib');toast(`${list.length}개 저장, 중복 ${dup}개 제외`)}finally{this.busy=0}}
+ lib(){const opt=(id,n,a)=>`<select id="${id}"><option value="">${n}</option>${a.map(x=>`<option>${esc(x)}</option>`).join('')}</select>`,u=k=>[...new Set(this.items.map(i=>i[k]))];
+  $('#m').innerHTML=`<h1>내 암기 자료</h1><input id="find" placeholder="검색"><div class="grid">${opt('fs','모든 과목',u('subj'))}${opt('fu','모든 단원',u('unit'))}${opt('fm','모든 숙련도',STATES)}</div><div class="row"><button class="p" data-act="studyShown">보이는 항목 학습</button><button data-act="delShown">보이는 항목 삭제</button></div><div id="list"></div>`;
+  ['find','fs','fu','fm'].forEach(i=>$('#'+i).oninput=()=>this.list());this.list()}
+ list(){const q=$('#find').value.toLowerCase(),s=$('#fs').value,u=$('#fu').value,m=$('#fm').value;this.shown=this.items.filter(i=>(i.q+i.a).toLowerCase().includes(q)&&(!s||i.subj==s)&&(!u||i.unit==u)&&(!m||STATES[Engine.state(i)]==m));
+  $('#list').innerHTML=this.shown.map(i=>`<div class="card"><small>${esc(i.subj)} / ${esc(i.unit)}, ${STATES[Engine.state(i)]}</small><div>${esc(i.q)}</div><small>${esc(i.a)}</small><div class="row"><button data-act="edit" data-id="${esc(i.id)}">수정</button><button data-act="copy" data-id="${esc(i.id)}">복제</button></div></div>`).join('')||'<p>표시할 항목이 없습니다.</p>'}
+ edit(id){const i=this.items.find(x=>x.id==id);$('#m').innerHTML=`<h1>항목 수정</h1>${this.form(i,0)}<small>저장 체크는 무시됩니다. 이전 버전 ${i.hist.length}개${i.hist.map(h=>`<br>v${h.ver}: ${esc(h.q)} / ${esc(h.a)}`).join('')}</small><div class="row"><button class="p" data-act="saveEdit" data-id="${esc(id)}">수정 저장</button></div>`}
+ async saveEdit(id){const i=this.items.find(x=>x.id==id),x=this.read(0);if(!x.q||!x.a)return toast('질문과 정답을 입력하세요');i.hist.push({ver:i.ver,q:i.q,a:i.a,t:Date.now()});Object.assign(i,x,{ver:i.ver+1,updated:Date.now()});await Store.write({items:[i]});this.go('lib')}
+ async copy(id){const i=this.items.find(x=>x.id==id),c={...this.make(i),id:uid(),q:i.q+' (사본)',updated:Date.now()};await Store.write({items:[c]});this.items.push(c);this.list()}
+ make({q,a,type,hint,alt,kw,subj,unit,sid,src}){return{q,a,type,hint,alt,kw,subj,unit,sid,src,ver:1,hist:[]}}
+ async delShown(){if(!confirm(`${this.shown.length}개 항목을 삭제할까요?`))return;const ids=this.shown.map(i=>i.id);await Store.write({},{items:ids});this.items=this.items.filter(i=>!ids.includes(i.id));this.list()}
+ studyShown(){const ids=this.shown.map(i=>i.id);this.go('study');this.scope=new Set(ids);this.next()}
+ study(){this.scope=null;this.count=0;this.retry={};this.recent=[];this.next()}
+ next(){const n=Date.now(),P=this.items.filter(i=>!this.scope||this.scope.has(i.id)),fresh=x=>!this.recent.includes(x.id);
+  const ready=P.filter(i=>this.retry[i.id]<=this.count),due=P.filter(i=>i.last&&i.due<=n&&!(i.id in this.retry)).sort((a,b)=>Engine.weak(b)-Engine.weak(a)||a.due-b.due),nw=P.filter(i=>!i.last);
+  const i=ready[0]||due.find(fresh)||nw[0]||due[0]||P.find(x=>x.id in this.retry);this.cur=null;
+  if(!i){const d=P.filter(x=>x.last).map(x=>x.due).sort((a,b)=>a-b)[0];$('#m').innerHTML=`<h1>지금 복습할 항목이 없습니다</h1><p>${d?'다음 복습: '+new Date(d).toLocaleString('ko'):'자료를 먼저 등록하세요.'}</p>`;return}
+  delete this.retry[i.id];this.recent=[i.id,...this.recent].slice(0,3);
+  let q=i.q,a=i.a,type=i.type,choices=null,label=i.type+'형';
+  const others=[...new Set(this.items.filter(x=>x.id!=i.id&&x.subj==i.subj&&x.a!=i.a&&x.type==i.type).map(x=>x.a))].sort(()=>Math.random()-.5);
+  if(i.conf&&i.conf!=i.a){choices=[i.a,i.conf];label='비교 문제'}
+  else if((!i.last||(i.lv<1&&i.fail))&&others.length>=3){choices=[i.a,...others.slice(0,3)];label='객관식'}
+  else if(type=='순서'&&i.lv>=1&&Math.random()<.5){const s=split(a),k=Math.floor(Math.random()*s.length);q=`${i.q}\n이 중 ${k+1}번째만 쓰세요`;a=s[k];type='용어'}
+  else if(type=='정의'&&i.lv>=3&&Math.random()<.5){q='다음 설명의 용어는?\n'+i.a;a=i.q;type='용어';label='역방향'}
+  choices?.sort(()=>Math.random()-.5);
+  const g={...i,a,type,alt:a==i.a?i.alt:[],kw:a==i.a?i.kw:[]};this.cur={i,g,choices,hint:0,t:Date.now()};
+  $('#m').innerHTML=`<small>${esc(i.subj)} / ${esc(i.unit)}, ${label}, ${STATES[Engine.state(i)]}</small><div class="q">${esc(q)}</div><div id="hint" class="warn"></div>
+  ${choices?choices.map((c,k)=>`<p><button style="width:100%;text-align:left" data-act="pick" data-id="${k}">${esc(c)}</button></p>`).join(''):`<textarea id="ans" rows="3" placeholder="답 입력 (여러 항목은 쉼표 또는 > 로 구분)"></textarea>`}
+  <label><small>확신도</small><select id="conf"><option value="1">낮음</option><option value="2" selected>보통</option><option value="3">높음</option></select></label>
+  <div class="row">${choices?'':'<button class="p" data-act="submit">정답 제출</button><button data-act="help">힌트</button>'}<button data-act="pause">일시정지</button><button data-act="go" data-id="home">학습 종료</button></div><div id="res" aria-live="polite"></div>`;$('#ans')?.focus()}
+ help(){const c=this.cur;if(!c||c.done)return;c.hint++;const a=c.g.a,n=Math.max(1,Math.ceil(a.length*(c.hint+(c.i.lv<2?1:0))/6));$('#hint').textContent=(c.hint==1&&c.i.hint)||`${a.slice(0,Math.min(n,a.length-1))}… (${a.length}자)`}
+ pause(){const m=$('#m'),keep=[...m.childNodes],at=Date.now(),box=document.createElement('div');box.innerHTML='<h1>일시정지</h1><button class="p">이어서 학습</button>';m.replaceChildren(box);box.querySelector('button').onclick=()=>{m.replaceChildren(...keep);this.cur.t+=Date.now()-at}}
+ pick(k){this.judge(this.cur.choices[k])}
+ submit(){const v=$('#ans')?.value.trim();v?this.judge(v):toast('답을 입력하세요')}
+ judge(v){const c=this.cur;if(!c||c.done)return;c.done=1;c.v=v;c.conf=+$('#conf').value;c.ms=Math.min(Date.now()-c.t,12e4);
+  const res=Engine.grade(c.g,v);c.miss=res.miss;const auto=res.r==1||c.choices;
+  $('#res').innerHTML=`<div class="card"><b class="${res.r==1?'ok':'bad'}">${res.r==1?(c.hint?'힌트 사용 정답':'정답'):auto?'오답':res.r?'부분 정답 후보':'일치하지 않음'}</b><div>정답: ${esc(c.g.a)}</div>${c.miss.length?`<small>누락: ${c.miss.map(esc).join(', ')}</small>`:''}
+  <div class="row">${auto?`<button class="p" data-act="record" data-id="${res.r}">다음 문제</button>`:`<small style="width:100%">직접 검토해 판정하세요.</small><button data-act="record" data-id="1">정답</button><button data-act="record" data-id="0.5">부분 정답</button><button data-act="record" data-id="0">오답</button>`}</div></div>`;
+  $('#res button').focus()}
+ async record(r){const c=this.cur;if(!c||c.saved)return;c.saved=1;r=+r;const i={...c.i},now=Date.now(),gap=i.last?now-i.last:0;Engine.update(i,r,c.hint,c.conf,c.choices);
+  if(r<1){const o=this.items.find(x=>x.id!=i.id&&Engine.norm(x.a,x.type)==Engine.norm(c.v,x.type));if(o)i.conf=o.a;if(c.miss.length){i.miss={...i.miss};c.miss.forEach(m=>i.miss[m]=(i.miss[m]||0)+1)}}else if(c.choices)delete i.conf;
+  const log={id:uid(),item:i.id,ver:i.ver,t:now,ms:c.ms,r,hint:c.hint?1:0,conf:c.conf,gap,mc:c.choices?1:0,subj:i.subj};
+  try{await Store.write({items:[i],logs:[log]})}catch(e){c.saved=0;throw e}
+  Object.assign(c.i,i);if(!i.conf)delete c.i.conf;this.logs.push(log);this.count++;if(r<1)this.retry[i.id]=this.count+3;this.next()}
+ stats(){const L=this.logs,I=this.items,pct=f=>L.length?Math.round(L.filter(f).length/L.length*100)+'%':'기록 없음',d=n=>this.rate(L.filter(l=>!l.mc&&l.gap>=n*DAY&&(n==1?l.gap<7*DAY:n==7?l.gap<30*DAY:1)));
+  $('#m').innerHTML=`<h1>기억 분석</h1><div class="grid">${this.card('총 학습 시간',this.mins(L))}${this.card('즉시 회상률',this.rate(L.filter(l=>l.gap&&l.gap<DAY&&!l.mc)))}${[1,7,30].map(n=>this.card(n+'일 지연 회상률',d(n))).join('')}${this.card('오답률',pct(l=>!l.r))}${this.card('부분 정답률',pct(l=>l.r==.5))}${this.card('힌트 사용률',pct(l=>l.hint))}</div>
+  <p><small>지연 회상률은 객관식을 제외한 실제 테스트만 계산합니다 (1~7일, 7~30일, 30일 이상).</small></p><div class="card">${STATES.map((s,k)=>`${s}: ${I.filter(i=>Engine.state(i)==k).length}개`).join('<br>')}</div>
+  <div class="card">${[...new Set(L.map(l=>l.subj))].map(s=>`${esc(s)}: ${this.rate(L.filter(l=>l.subj==s))}`).join('<br>')||'과목별 기록 없음'}</div>
+  <h1>취약 항목</h1>${I.filter(i=>Engine.weak(i)>=4).sort((a,b)=>Engine.weak(b)-Engine.weak(a)).map(i=>`<div class="card">${esc(i.q)}<br><small>오답 ${i.wrong||0}, 힌트 ${i.hints||0}, 학습 ${this.mins(L.filter(l=>l.item==i.id))}${i.conf?', 혼동: '+esc(i.conf):''} ${Object.keys(i.miss||{}).map(esc).join(', ')}</small></div>`).join('')||'<p>없습니다.</p>'}
+  <h1>백업과 복원</h1><div class="card"><button data-act="export">JSON 내보내기</button><p><small>가져오기는 기존 데이터와 병합합니다. 기기를 옮길 때도 사용하세요.</small></p><input type="file" id="imp" accept=".json" aria-label="백업 파일"><button data-act="reset" class="bad">전체 초기화</button></div>`;
+  $('#imp').onchange=e=>this.import(e.target.files[0]).catch(x=>toast('가져오기 실패: '+x.message))}
+ export(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({app:'memory-engine',version:1,created:new Date().toISOString(),items:this.items,logs:this.logs,src:this.src})],{type:'application/json'}));a.download=`memory-backup-${new Date().toISOString().slice(0,10)}.json`;a.click()}
+ async import(f){const d=JSON.parse(await f.text()),s=x=>typeof x=='string';
+  if(d.app!='memory-engine'||d.version!=1||![d.items,d.logs,d.src].every(Array.isArray)||!d.items.every(i=>s(i.id)&&s(i.q)&&s(i.a)&&Array.isArray(i.alt)&&Array.isArray(i.kw)&&Array.isArray(i.hist))||!d.logs.every(l=>s(l.id)&&Number.isFinite(l.t)&&Number.isFinite(l.ms))||!d.src.every(x=>s(x.id)&&s(x.name)))throw Error('올바른 백업 파일이 아닙니다');
+  if(!confirm(`${new Date(d.created).toLocaleString('ko')} 백업, 항목 ${d.items.length}개를 병합할까요?`))return;
+  const old=new Map(this.items.map(i=>[i.id,i])),keys=new Set(this.items.map(i=>[i.subj,i.q,i.a].join('\n')));
+  const items=d.items.filter(i=>{const o=old.get(i.id),t=x=>Math.max(x.updated||0,x.last||0);return o?t(i)>t(o):!keys.has([i.subj,i.q,i.a].join('\n'))});
+  await Store.write({items,logs:d.logs,src:d.src});[this.items,this.logs,this.src]=await Promise.all(['items','logs','src'].map(n=>Store.all(n)));this.go('home')}
+ async reset(){if(prompt('모든 데이터를 지웁니다. "초기화"를 입력하세요.')!='초기화')return;await Store.write({},{},true);this.items=[];this.logs=[];this.src=[];this.go('home')}
+}
+new App().start().catch(e=>$('#m').textContent='저장소를 열 수 없습니다. 최신 브라우저에서 비공개 모드를 끄고 다시 열어 주세요. '+(e?.message||''));
+</script></body></html>
